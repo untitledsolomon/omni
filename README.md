@@ -1,61 +1,67 @@
-# OMNI Console (Next.js rebuild)
+# OMNI — Geospatial Intelligence Console
 
 Open-data geospatial awareness dashboard: live civil + military aircraft, real-time
-satellite propagation, seismic activity, public traffic CCTV, and (optional) AIS
-ship tracking — all on a proper 3D globe.
+satellite propagation, seismic activity, public traffic CCTV, AIS ship tracking,
+and custom data import — all on a 3D globe with a 2D map fallback.
 
-## Why this rebuild exists
+**Version 2.0 — Government-Ready Upgrade**
 
-The original single-file HTML version had three real, root-cause bugs:
+## What's New in v2.0
 
-1. **Globe rendering** — it used Cesium.js with OpenStreetMap raster tiles, which
-   don't reliably send CORS headers, silently breaking the WebGL texture upload.
-   This rebuild uses `react-globe.gl` (Three.js) with CDN-hosted globe textures
-   that are designed for exactly this cross-origin use case — no tile-server
-   fragility.
-2. **CCTV images** — `cctv.austinmobility.io` blocks hotlinked image requests
-   from browsers (referer-based protection). This rebuild fetches the snapshot
-   **server-side** in `app/api/cctv/image/route.ts` and streams the bytes back
-   from our own origin, which sidesteps the hotlink block entirely. (Note: the
-   source itself is a ~1-frame-per-minute snapshot feed, not continuous video —
-   that's a data-availability limit, not something fixable client-side.)
-3. **Flights/satellites dropping out** — OpenSky's anonymous tier has a small
-   daily credit budget; polling every 20s exhausted it in minutes. Now proxied
-   and cached server-side, polled far less aggressively, and the UI explicitly
-   reports "DAILY QUOTA HIT" instead of silently failing. The satellite loader
-   also now uses `Promise.allSettled` so one failed CelesTrak request doesn't
-   wipe out data from the other.
+- **Operational Dashboard** (`/dashboard`) — KPI cards, entity breakdown, data source status, exportable reports
+- **Geofencing Engine** — Create circular/polygon/rectangle zones, get enter/exit/dwell alerts
+- **Data Import** — Drag-and-drop CSV, GPX, GeoJSON files onto the globe
+- **2D Map View** — Canvas-based fallback when 3D globe is too much
+- **White-Label Branding** — Custom app name, colors, logo via Settings panel
+- **Settings & Backup** — Export/import all configuration, clear data, branding controls
+- **East Africa Focus** — Quick-jump to Kampala, Nairobi, Kigali, Dar es Salaam, Juba, Addis Ababa
+- **Persistent Storage** — Geofences, imported data, and settings survive page refresh
 
-## Getting started
+## Getting Started
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. Visit http://localhost:3000/dashboard for the ops dashboard.
 
-## Data sources (all free, no login required for the base experience)
+## Data Sources (all free, no login required for base experience)
 
 | Feed | Source | Notes |
 |---|---|---|
-| Civil aircraft | OpenSky Network | Anonymous tier is quota-limited; sign up for a free client for higher limits |
+| Civil aircraft | OpenSky Network | Anonymous tier is quota-limited |
 | Military aircraft | ADSB.lol | Crowd-sourced, keyless |
 | Earthquakes | USGS | Last 24h, M2.5+ |
-| Satellites | CelesTrak TLE + `satellite.js` SGP4 | Propagated server-side every request |
-| CCTV | data.austintexas.gov + cctv.austinmobility.io | Snapshot images, proxied server-side |
-| Ships (optional) | aisstream.io | Requires a free API key, entered client-side, kept in memory only |
+| Satellites | CelesTrak TLE + SGP4 | Propagated server-side |
+| CCTV | Open data portals | Snapshot images, proxied server-side |
+| Ships (optional) | aisstream.io | Requires free API key, client-side only |
+| Custom data | CSV / GPX / GeoJSON | Drag-and-drop import |
 
 ## Structure
 
-- `app/api/*` — server-side proxies/caches for every external feed (also hides
-  CORS problems and keeps quota-sensitive calls centralized)
-- `components/Globe.tsx` — the 3D globe, thin wrapper around `react-globe.gl`
-- `components/LeftPanel.tsx` — layer toggles, quick-jump, camera list, AIS key
-- `components/DetailDrawer.tsx` — per-entity detail card, including the CCTV
-  snapshot viewer
+- `app/api/*` — server-side proxies/caches for external feeds
+- `app/dashboard/` — operational dashboard with KPIs, alerts, reports
+- `components/Globe.tsx` — 3D globe (react-globe.gl / Three.js)
+- `components/Map2D.tsx` — 2D canvas map fallback
+- `components/GeofenceDrawer.tsx` — geofence creation and management
+- `components/ImportPanel.tsx` — file import UI
+- `components/SettingsPanel.tsx` — branding, backup, about
+- `components/LeftPanel.tsx` — layer toggles, quick-jump, AIS key
+- `components/DetailDrawer.tsx` — per-entity detail card
 - `components/EventLog.tsx` — live scrolling event feed
-- `app/page.tsx` — orchestrates polling, state, and layout
+- `lib/geofence.ts` — geofencing engine (haversine, point-in-polygon)
+- `lib/importer.ts` — CSV/GPX/GeoJSON parser
+- `lib/exporter.ts` — HTML report and CSV export
+- `lib/branding.ts` — white-label configuration
+- `lib/storage.ts` — backup/restore for all localStorage data
 
-This is an open-data demo, not a real intelligence platform — every feed here
-is public and rate-limited by its provider.
+## Selling Points for Government Contracts
+
+1. **UNRA** — Monitor road construction, track fleet vehicles, geofence border posts
+2. **KCCA** — Traffic monitoring, CCTV integration, incident reporting
+3. **URA** — Cargo truck tracking at border points (Malaba, Busia, Mutukula)
+4. **Police/Security** — Event security (CHOGM, elections) with real-time air + ground overlay
+5. **UNMA** — Weather station data overlay + earthquake monitoring
+
+This is an open-data demo. Production deployments require licensed data feeds and appropriate security accreditation.

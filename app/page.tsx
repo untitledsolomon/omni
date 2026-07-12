@@ -7,7 +7,14 @@ import LeftPanel, { LayerToggles } from '@/components/LeftPanel';
 import EventLog from '@/components/EventLog';
 import DetailDrawer from '@/components/DetailDrawer';
 import Ticker from '@/components/Ticker';
+import GeofenceDrawer from '@/components/GeofenceDrawer';
+import ImportPanel from '@/components/ImportPanel';
+import SettingsPanel from '@/components/SettingsPanel';
+import Map2D from '@/components/Map2D';
 import { useInterval } from '@/lib/useInterval';
+import { evaluateGeofences } from '@/lib/geofence';
+import { getImportedEntities, ImportedEntity } from '@/lib/importer';
+import { getBranding } from '@/lib/branding';
 import type {
   AircraftEntity,
   AnyEntity,
@@ -33,6 +40,7 @@ let logIdCounter = 0;
 
 export default function Page() {
   const globeRef = useRef<GlobeHandle>(null);
+  const branding = getBranding();
 
   const [layers, setLayers] = useState<LayerToggles>({
     flights: true,
@@ -41,6 +49,7 @@ export default function Page() {
     satellites: true,
     cctv: true,
     ships: true,
+    imported: true,
   });
 
   const [flights, setFlights] = useState<AircraftEntity[]>([]);
@@ -49,6 +58,7 @@ export default function Page() {
   const [satellites, setSatellites] = useState<SatEntity[]>([]);
   const [cams, setCams] = useState<CamEntity[]>([]);
   const [ships, setShips] = useState<Map<number, ShipEntity>>(new Map());
+  const [imported, setImported] = useState<ImportedEntity[]>([]);
 
   const [status, setStatus] = useState<Record<string, FeedStatus>>({});
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -57,6 +67,12 @@ export default function Page() {
   const [aisKey, setAisKey] = useState('');
   const [aisConnecting, setAisConnecting] = useState(false);
   const aisSocketRef = useRef<WebSocket | null>(null);
+
+  // Panel toggles
+  const [showGeofences, setShowGeofences] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showMap2D, setShowMap2D] = useState(false);
 
   const pushLog = useCallback((tag: string, text: string, alert = false) => {
     logIdCounter += 1;
@@ -77,7 +93,7 @@ export default function Page() {
         pushLog('AIR', 'OpenSky anonymous quota exhausted for today', true);
         return;
       }
-      const arr: AircraftEntity[] = data.states.map(
+      const arr: AircraftEntity[] = (data.states || []).map(
         (s: { icao: string; callsign: string; reg: string; lat: number; lon: number; altM: number; velocityMs: number }) => ({
           id: `civil-${s.icao}`,
           type: 'civil' as const,
@@ -105,7 +121,7 @@ export default function Page() {
     try {
       const res = await fetch('/api/military');
       const data = await res.json();
-      const arr: AircraftEntity[] = data.aircraft.map(
+      const arr: AircraftEntity[] = (data.aircraft || []).map(
         (a: { icao: string; callsign?: string; reg?: string; actype?: string; lat: number; lon: number; altFt?: number; spdKt?: number }) => ({
           id: `mil-${a.icao}`,
           type: 'mil' as const,
@@ -134,7 +150,7 @@ export default function Page() {
     try {
       const res = await fetch('/api/quakes');
       const data = await res.json();
-      const arr: QuakeEntity[] = data.quakes.map((q: { lat: number; lon: number; mag: number; place: string; time: string }, i: number) => ({
+      const arr: QuakeEntity[] = (data.quakes || []).map((q: { lat: number; lon: number; mag: number; place: string; time: string }, i: number) => ({
         id: `quake-${i}-${q.time}`,
         type: 'quake' as const,
         lat: q.lat,
@@ -159,7 +175,7 @@ export default function Page() {
     try {
       const res = await fetch('/api/satellites');
       const data = await res.json();
-      const arr: SatEntity[] = data.satellites.map((s: { name: string; noradId: string; lat: number; lon: number; altKm: number }) => ({
+      const arr: SatEntity[] = (data.satellites || []).map((s: { name: string; noradId: string; lat: number; lon: number; altKm: number }) => ({
         id: `sat-${s.noradId}`,
         type: 'sat' as const,
         lat: s.lat,
@@ -182,7 +198,7 @@ export default function Page() {
     try {
       const res = await fetch('/api/cctv');
       const data = await res.json();
-      const arr: CamEntity[] = data.cams.map((c: { camId: string; name: string; status: string; lat: number; lon: number }) => ({
+      const arr: CamEntity[] = (data.cams || []).map((c: { camId: string; name: string; status: string; lat: number; lon: number }) => ({
         id: `cam-${c.camId}`,
         type: 'cam' as const,
         lat: c.lat,
@@ -201,11 +217,16 @@ export default function Page() {
     }
   }, [setFeedStatus]);
 
+  const loadImported = useCallback(() => {
+    setImported(getImportedEntities());
+  }, []);
+
   useInterval(loadFlights, 5 * 60_000);
   useInterval(loadMilitary, 20_000);
   useInterval(loadQuakes, 60_000);
   useInterval(loadSatellites, 5_000);
   useInterval(loadCams, 90_000);
+  useInterval(loadImported, 3_000);
 
   // Kick everything off once on mount.
   const initedRef = useRef(false);
@@ -216,28 +237,23 @@ export default function Page() {
     loadQuakes();
     loadSatellites();
     loadCams();
+    loadImported();
   }
 
-  // ---------- AIS websocket (client-side; aisstream.io is a public browser socket) ----------
+  // ---------- AIS websocket ----------
   const connectAis = useCallback(() => {
     if (!aisKey.trim()) return;
     setAisConnecting(true);
-    try {
-      aisSocketRef.current?.close();
-    } catch {
-      /* noop */
-    }
+    try { aisSocketRef.current?.close(); } catch { /* noop */ }
     const ws = new WebSocket('wss://stream.aisstream.io/v0/stream');
     aisSocketRef.current = ws;
 
     ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          APIKey: aisKey.trim(),
-          BoundingBoxes: [[[-90, -180], [90, 180]]],
-          FilterMessageTypes: ['PositionReport'],
-        }),
-      );
+      ws.send(JSON.stringify({
+        APIKey: aisKey.trim(),
+        BoundingBoxes: [[[-90, -180], [90, 180]]],
+        FilterMessageTypes: ['PositionReport'],
+      }));
       setAisConnecting(false);
       setFeedStatus('ships', true, 'LIVE');
       pushLog('AIS', 'Connected to aisstream.io');
@@ -268,21 +284,29 @@ export default function Page() {
           });
           return next;
         });
-      } catch {
-        /* ignore malformed frame */
-      }
+      } catch { /* ignore */ }
     };
 
-    ws.onerror = () => {
-      setFeedStatus('ships', false, 'ERROR');
-      setAisConnecting(false);
-      pushLog('AIS', 'Socket error', true);
-    };
-    ws.onclose = () => {
-      setFeedStatus('ships', false, 'DISCONNECTED');
-      setAisConnecting(false);
-    };
+    ws.onerror = () => { setFeedStatus('ships', false, 'ERROR'); setAisConnecting(false); pushLog('AIS', 'Socket error', true); };
+    ws.onclose = () => { setFeedStatus('ships', false, 'DISCONNECTED'); setAisConnecting(false); };
   }, [aisKey, pushLog, setFeedStatus]);
+
+  // ---------- Geofence evaluation on each tick ----------
+  const evaluateAllGeofences = useCallback(() => {
+    const allEntities = [
+      ...flights.map(f => ({ id: f.id, label: f.label, lat: f.lat, lng: f.lng, type: 'flight' })),
+      ...military.map(m => ({ id: m.id, label: m.label, lat: m.lat, lng: m.lng, type: 'military' })),
+      ...Array.from(ships.values()).map(s => ({ id: s.id, label: s.label, lat: s.lat, lng: s.lng, type: 'ship' })),
+    ];
+    for (const e of allEntities) {
+      const alerts = evaluateGeofences(e.lat, e.lng, e.type, e.id, e.label);
+      for (const a of alerts) {
+        pushLog('GEOFENCE', `${a.entityLabel} ${a.type} ${a.geofenceName}`, true);
+      }
+    }
+  }, [flights, military, ships, pushLog]);
+
+  useInterval(evaluateAllGeofences, 10_000);
 
   // ---------- Compose points for the globe ----------
   const points: AnyEntity[] = useMemo(() => {
@@ -293,8 +317,37 @@ export default function Page() {
     if (layers.satellites) arr.push(...satellites);
     if (layers.cctv) arr.push(...cams);
     if (layers.ships) arr.push(...Array.from(ships.values()));
+    if (layers.imported) arr.push(...imported.map(e => ({
+      id: e.id,
+      type: 'imported_asset' as const,
+      lat: e.lat,
+      lng: e.lng,
+      altitude: 0.001,
+      color: '#aa88ff',
+      radius: 0.3,
+      label: e.label,
+    })));
     return arr;
-  }, [layers, flights, military, quakes, satellites, cams, ships]);
+  }, [layers, flights, military, quakes, satellites, cams, ships, imported]);
+
+  // Broadcast entity counts to dashboard
+  const counts = useMemo(() => ({
+    flights: flights.length,
+    military: military.length,
+    satellites: satellites.length,
+    ships: ships.size,
+    quakes: quakes.length,
+    imported: imported.length,
+  }), [flights, military, satellites, ships, quakes, imported]);
+
+  // Emit to dashboard via custom event
+  if (typeof window !== 'undefined') {
+    const prev = (window as any).__omni_counts;
+    if (JSON.stringify(prev) !== JSON.stringify(counts)) {
+      (window as any).__omni_counts = counts;
+      window.dispatchEvent(new CustomEvent('omni-entity-update', { detail: counts }));
+    }
+  }
 
   const stats = [
     { label: 'CIVIL', value: flights.length },
@@ -303,6 +356,7 @@ export default function Page() {
     { label: 'ORBITAL', value: satellites.length },
     { label: 'CCTV', value: cams.length },
     { label: 'AIS', value: ships.size },
+    { label: 'IMPORTED', value: imported.length },
   ];
 
   const tickerItems = [
@@ -312,13 +366,30 @@ export default function Page() {
     `ORBITAL: ${satellites.length}`,
     `CCTV: ${cams.length}`,
     `AIS: ${ships.size}`,
-    'SOURCES: OPENSKY · ADSB.LOL · USGS · CELESTRAK · DATA.AUSTINTEXAS.GOV · AISSTREAM.IO',
-    'STATUS: OPEN-DATA DEMO — NOT A REAL SURVEILLANCE SYSTEM',
+    `IMPORTED: ${imported.length}`,
+    'SOURCES: OPENSKY · ADSB.LOL · USGS · CELESTRAK · AISSTREAM.IO',
+    `STATUS: ${branding.appName} v2.0 — GOVERNMENT-READY`,
   ];
+
+  // Build 2D map entities
+  const mapEntities = useMemo(() => {
+    const arr: { id: string; type: string; label: string; lat: number; lng: number; color: string; size?: number }[] = [];
+    if (layers.flights) arr.push(...flights.slice(0, 100).map(f => ({ id: f.id, type: 'flight', label: f.label, lat: f.lat, lng: f.lng, color: COLORS.civil, size: 4 })));
+    if (layers.military) arr.push(...military.slice(0, 50).map(m => ({ id: m.id, type: 'military', label: m.label, lat: m.lat, lng: m.lng, color: COLORS.mil, size: 5 })));
+    if (layers.ships) arr.push(...Array.from(ships.values()).slice(0, 50).map(s => ({ id: s.id, type: 'ship', label: s.label, lat: s.lat, lng: s.lng, color: COLORS.ship, size: 3 })));
+    if (layers.quakes) arr.push(...quakes.map(q => ({ id: q.id, type: 'quake', label: q.label, lat: q.lat, lng: q.lng, color: q.mag >= 5 ? COLORS.quakeHigh : COLORS.quakeLow, size: Math.max(3, q.mag * 2) })));
+    return arr;
+  }, [layers, flights, military, ships, quakes]);
 
   return (
     <div className="flex flex-col h-screen w-screen">
-      <TopBar stats={stats} />
+      <TopBar
+        stats={stats}
+        onOpenGeofences={() => setShowGeofences(true)}
+        onOpenImport={() => setShowImport(true)}
+        onOpenSettings={() => setShowSettings(true)}
+        onOpenMap2D={() => setShowMap2D(true)}
+      />
       <div className="flex-1 grid grid-cols-[280px_1fr_300px] min-h-0">
         <LeftPanel
           layers={layers}
@@ -344,13 +415,58 @@ export default function Page() {
             SECTOR: GLOBAL
           </div>
           <div className="absolute bottom-3 right-3 text-[10px] tracking-[0.2em] text-muted/70 pointer-events-none">
-            OMNI v1.0
+            {branding.appName} v2.0
           </div>
         </div>
 
         <EventLog entries={log} />
       </div>
       <Ticker items={tickerItems} />
+
+      {/* Slide-out panels */}
+      <GeofenceDrawer
+        isOpen={showGeofences}
+        onClose={() => setShowGeofences(false)}
+        onGeofenceChange={() => {}}
+      />
+      <ImportPanel
+        isOpen={showImport}
+        onClose={() => setShowImport(false)}
+        onImport={() => loadImported()}
+      />
+      <SettingsPanel
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+      />
+
+      {/* 2D Map Modal */}
+      {showMap2D && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.7)',
+          zIndex: 2000,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }} onClick={() => setShowMap2D(false)}>
+          <div onClick={e => e.stopPropagation()} style={{
+            background: '#0a1628',
+            border: '1px solid #1a2a4a',
+            borderRadius: '12px',
+            padding: '20px',
+            maxWidth: '90vw',
+            maxHeight: '90vh',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 style={{ margin: 0, color: branding.primaryColor, fontSize: '1rem' }}>2D Map View</h3>
+              <button onClick={() => setShowMap2D(false)}
+                style={{ background: 'none', border: 'none', color: '#667788', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
+            </div>
+            <Map2D entities={mapEntities} width={Math.min(900, typeof window !== 'undefined' ? window.innerWidth * 0.85 : 800)} height={Math.min(550, typeof window !== 'undefined' ? window.innerHeight * 0.75 : 500)} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

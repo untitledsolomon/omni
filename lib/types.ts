@@ -1,11 +1,11 @@
-export type EntityType = 'civil' | 'mil' | 'quake' | 'sat' | 'cam' | 'ship';
+export type EntityType = 'civil' | 'mil' | 'quake' | 'sat' | 'cam' | 'ship' | 'imported_asset' | 'imported_route' | 'imported_incident';
 
 export interface BaseEntity {
   id: string;
   type: EntityType;
   lat: number;
   lng: number;
-  altitude: number; // normalized 0-1 for globe rendering, not real meters
+  altitude: number;
   color: string;
   radius: number;
   label: string;
@@ -47,7 +47,14 @@ export interface ShipEntity extends BaseEntity {
   headingDeg?: number;
 }
 
-export type AnyEntity = AircraftEntity | QuakeEntity | SatEntity | CamEntity | ShipEntity;
+export interface ImportedEntity extends BaseEntity {
+  type: 'imported_asset' | 'imported_route' | 'imported_incident';
+  source?: string;
+  sourceFile?: string;
+  metadata?: Record<string, string>;
+}
+
+export type AnyEntity = AircraftEntity | QuakeEntity | SatEntity | CamEntity | ShipEntity | ImportedEntity;
 
 export interface FeedStatus {
   ok: boolean;
